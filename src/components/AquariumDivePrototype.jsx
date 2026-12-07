@@ -17,36 +17,74 @@ import { arrivalProgress } from '../animation/diveArrival.js'
 import { worldTime } from '../animation/worldTime.js'
 import { createMinecraftSky } from '../scenes/minecraftSky.js'
 
-const KEYS = [
-  { p: 0.0, pos: [0, 2.5, 12], tgt: [0, 2.2, 0] }, 
-  { p: 0.3, pos: [0, 4.5, 9.5], tgt: [0, 2.0, 0] }, 
-  { p: 0.55, pos: [0, 8.5, 9.5], tgt: [0, 1.5, -1] }, 
-  { p: 0.75, pos: [0, 7.0, 7.5], tgt: [0, 1.8, -2] },
-  { p: 1.0, pos: [0, 2.5, 0.5], tgt: [0, 2.0, -6] },
-]
+const DIVE_POS_CURVE = new THREE.CatmullRomCurve3(
+  [
+    new THREE.Vector3(0.0, 2.5, 12.0),
+    new THREE.Vector3(2.4, 4.3, 9.6),
+    new THREE.Vector3(1.15, 7.9, 5.1),
+    new THREE.Vector3(0.0, 6.8, 1.85),
+    new THREE.Vector3(0.0, 3.35, 0.75),
+    new THREE.Vector3(0.0, 2.5, 0.5),
+  ],
+  false,
+  'centripetal',
+  0.5
+)
+
+const DIVE_TGT_CURVE = new THREE.CatmullRomCurve3(
+  [
+    new THREE.Vector3(0.0, 2.2, 0.0),
+    new THREE.Vector3(-0.18, 2.1, -0.25),
+    new THREE.Vector3(0.0, 2.0, -0.2),
+    new THREE.Vector3(0.0, 0.95, -0.15),
+    new THREE.Vector3(0.0, 1.8, -3.4),
+    new THREE.Vector3(0.0, 2.0, -6.0),
+  ],
+  false,
+  'centripetal',
+  0.5
+)
+
+const DIVE_SEG_P = [0.0, 0.24, 0.48, 0.67, 0.82, 1.0]
+const _camPos = new THREE.Vector3()
+const _camTgt = new THREE.Vector3()
 
 const smooth = (t) => t * t * (3 - 2 * t)
 const lerp = (a, b, t) => a + (b - a) * t
 const clampQ = (v, lo, hi) => (lo == null || hi == null ? v : Math.min(hi, Math.max(lo, v)))
 
+function progressToSplineU(progress) {
+  const p = Math.min(Math.max(progress, 0), 1)
+  const n = DIVE_SEG_P.length - 1
+  for (let i = 0; i < n; i++) {
+    if (p <= DIVE_SEG_P[i + 1] || i === n - 1) {
+      const local = (p - DIVE_SEG_P[i]) / (DIVE_SEG_P[i + 1] - DIVE_SEG_P[i] || 1)
+      return (i + Math.min(Math.max(local, 0), 1)) / n
+    }
+  }
+  return 1
+}
+
 function sampleKeys(progress) {
   const p = Math.min(Math.max(progress, 0), 1)
-  let i = 0
-  while (i < KEYS.length - 2 && p > KEYS[i + 1].p) i++
-  const a = KEYS[i]
-  const b = KEYS[i + 1]
-  const local = (p - a.p) / (b.p - a.p || 1)
-  const e = smooth(Math.min(Math.max(local, 0), 1))
+  const u = progressToSplineU(p)
+  DIVE_POS_CURVE.getPoint(u, _camPos)
+  DIVE_TGT_CURVE.getPoint(u, _camTgt)
+  // Subtle buoyancy catch right after piercing the water surface (p = 0.77..0.95)
+  const buoyT = Math.min(Math.max((p - 0.77) / 0.18, 0), 1)
+  if (buoyT > 0 && buoyT < 1) {
+    _camPos.y -= Math.sin(buoyT * Math.PI) * Math.exp(-buoyT * 1.4) * 0.34
+  }
   return {
-    pos: a.pos.map((v, k) => lerp(v, b.pos[k], e)),
-    tgt: a.tgt.map((v, k) => lerp(v, b.tgt[k], e)),
+    pos: [_camPos.x, _camPos.y, _camPos.z],
+    tgt: [_camTgt.x, _camTgt.y, _camTgt.z],
   }
 }
 
 function phaseOf(p) {
-  if (p < 0.3) return 'FRONT'
-  if (p < 0.55) return 'RISE'
-  if (p < 0.75) return 'TOP'
+  if (p < 0.25) return 'FRONT'
+  if (p < 0.52) return 'RISE'
+  if (p < 0.72) return 'TOP'
   if (p < 0.96) return 'ENTER'
   return 'REVEAL'
 }
@@ -124,10 +162,16 @@ function gradeSlot(root, factor) {
 }
 
 const shadeU = { uTime: { value: 0 } }
+const CAUSTIC_DAY = new THREE.Color(0x8ee8f8)
+const CAUSTIC_MOON = new THREE.Color(0x6d9fd4)
 const waterU = {
   rect: { value: new THREE.Vector4(-4, -2, 4, 2) },
   topY: { value: 4 },
   botY: { value: 0 },
+  impact: { value: 0 },
+  lightDir: { value: new THREE.Vector3(0.35, 0.84, -0.42).normalize() },
+  causticColor: { value: new THREE.Color(0x9beeff) },
+  causticStrength: { value: 1.0 },
 }
 const horizonU = {
   day: { value: new THREE.Color(0xf7c787) },
@@ -142,9 +186,15 @@ function shadeMat(mat, { caustic = 0, fresnel = 0, fresnelColor = [0.45, 0.65, 0
   const key = `shade-c${caustic.toFixed(3)}-f${fresnel.toFixed(2)}-d${depth ? 1 : 0}-h${horizon ? 1 : 0}`
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uShadeTime = shadeU.uTime
-    if (depth) {
+    if (depth || caustic > 0) {
       shader.uniforms.uVolTop = waterU.topY
       shader.uniforms.uVolBot = waterU.botY
+    }
+    if (caustic > 0) {
+      shader.uniforms.uWaterRect = waterU.rect
+      shader.uniforms.uCausticDir = waterU.lightDir
+      shader.uniforms.uCausticColor = waterU.causticColor
+      shader.uniforms.uCausticStrength = waterU.causticStrength
     }
     if (horizon) {
       shader.uniforms.uHorDay = horizonU.day
@@ -158,6 +208,9 @@ function shadeMat(mat, { caustic = 0, fresnel = 0, fresnelColor = [0.45, 0.65, 0
         '#include <project_vertex>\n vShadeW = (modelMatrix * vec4(transformed, 1.0)).xyz;'
       )
     let fs = 'varying vec3 vShadeW;\nuniform float uShadeTime;\n' + shader.fragmentShader
+    if (depth || caustic > 0) {
+      fs = 'uniform float uVolTop;\nuniform float uVolBot;\n' + fs
+    }
     if (horizon) {
       fs = 'uniform vec3 uHorDay;\nuniform vec3 uHorNight;\nuniform float uHorK;\n' + fs
       fs = fs.replace(
@@ -175,7 +228,6 @@ function shadeMat(mat, { caustic = 0, fresnel = 0, fresnelColor = [0.45, 0.65, 0
       )
     }
     if (depth) {
-      fs = 'uniform float uVolTop;\nuniform float uVolBot;\n' + fs
       fs = fs.replace(
         '#include <map_fragment>',
         `#include <map_fragment>
@@ -187,16 +239,78 @@ function shadeMat(mat, { caustic = 0, fresnel = 0, fresnelColor = [0.45, 0.65, 0
       )
     }
     if (caustic > 0) {
+      fs =
+        `uniform vec4 uWaterRect;
+uniform vec3 uCausticDir;
+uniform vec3 uCausticColor;
+uniform float uCausticStrength;
+vec2 causticHash2(vec2 p) {
+  p = vec2(dot(p, vec2(127.1, 311.7)), dot(p, vec2(269.5, 183.3)));
+  return fract(sin(p) * 43758.5453);
+}
+float causticWeb(vec2 p, float t) {
+  vec2 ip = floor(p);
+  vec2 fp = fract(p);
+  float d1 = 8.0;
+  float d2 = 8.0;
+  for (int cy = -1; cy <= 1; cy++) {
+    for (int cx = -1; cx <= 1; cx++) {
+      vec2 nb = vec2(float(cx), float(cy));
+      vec2 h = causticHash2(ip + nb);
+      vec2 pt = nb + 0.5 + 0.36 * sin(t + 6.2831 * h) - fp;
+      float d = dot(pt, pt);
+      if (d < d1) {
+        d2 = d1;
+        d1 = d;
+      } else if (d < d2) {
+        d2 = d;
+      }
+    }
+  }
+  float edge = sqrt(d2) - sqrt(d1);
+  return pow(clamp(1.0 - edge * 2.35, 0.0, 1.0), 3.0);
+}
+` + fs
       fs = fs.replace(
         '#include <emissivemap_fragment>',
         `#include <emissivemap_fragment>
-        {
-          vec2 cuv = vShadeW.xz * 0.9 + vec2(uShadeTime * 0.015, uShadeTime * 0.011);
-          float cw = sin(cuv.x * 3.4 + uShadeTime * 0.05) * sin(cuv.y * 2.9 - uShadeTime * 0.04)
-                   + 0.5 * sin((cuv.x + cuv.y) * 5.2 + uShadeTime * 0.03)
-                   + 0.25 * sin((cuv.x * 1.3 - cuv.y * 2.2) + uShadeTime * 0.035);
-          float ca = smoothstep(0.80, 1.20, abs(cw)) * ${caustic.toFixed(3)};
-          totalEmissiveRadiance += vec3(0.55, 0.78, 0.85) * ca;
+        if (uCausticStrength > 0.005) {
+          float cDepth = max(uVolTop - vShadeW.y, 0.0);
+          vec3 cL = normalize(uCausticDir);
+          // Snell refraction into water (n_air / n_water = 0.75)
+          vec3 rL = normalize(vec3(cL.x * 0.75, max(cL.y, 0.34), cL.z * 0.75));
+          // Project fragment point along refracted sun ray to the water surface
+          vec2 surfHit = vShadeW.xz + (rL.xz / max(rL.y, 0.52)) * (cDepth * 0.55);
+          // Soft margin inside tank footprint + directional sunlight bias across the floor
+          vec2 edgeIn = smoothstep(vec2(-0.08), vec2(0.32), min(vShadeW.xz - uWaterRect.xy, uWaterRect.zw - vShadeW.xz));
+          vec2 tankCenter = 0.5 * (uWaterRect.xy + uWaterRect.zw);
+          vec2 tankHalf = max(0.5 * (uWaterRect.zw - uWaterRect.xy), vec2(0.01));
+          vec2 tankNorm = clamp((vShadeW.xz - tankCenter) / tankHalf, vec2(-1.0), vec2(1.0));
+          float lowSun = 1.0 - smoothstep(0.38, 0.88, rL.y);
+          float dirBias = mix(1.0, clamp(0.76 - 0.52 * dot(tankNorm, rL.xz), 0.22, 1.22), lowSun);
+          float boundsMask = edgeIn.x * edgeIn.y * dirBias;
+          // World surface normal so undersides / shaded back faces of rocks don't glow
+          vec3 cRaw = cross(dFdx(vShadeW), dFdy(vShadeW));
+          float cLen = length(cRaw);
+          vec3 cN = cLen > 1e-5 ? (cRaw / cLen) * (gl_FrontFacing ? 1.0 : -1.0) : vec3(0.0, 1.0, 0.0);
+          float facing = smoothstep(-0.05, 0.45, dot(cN, rL));
+          // Gently elongate caustic cells along low sun azimuth
+          vec2 cuv = surfHit * 1.15;
+          float hLen = length(rL.xz);
+          if (hLen > 0.001) {
+            vec2 az = rL.xz / hLen;
+            float along = dot(cuv, az);
+            cuv -= az * (along * lowSun * 0.45);
+          }
+          // Liquid ripple domain warp + dual interfering Voronoi caustic webs
+          float ct = uShadeTime * 0.75;
+          cuv += 0.14 * vec2(sin(cuv.y * 2.1 + ct * 0.85), cos(cuv.x * 2.3 - ct * 0.72));
+          float w1 = causticWeb(cuv + vec2(ct * 0.08, -ct * 0.05), ct * 1.15);
+          float w2 = causticWeb(cuv * 1.46 + vec2(3.7 - ct * 0.06, -2.4 + ct * 0.07), -ct * 0.88 + 1.7);
+          float web = w1 * 0.62 + w2 * 0.44 + w1 * w2 * 1.10;
+          float subMask = smoothstep(0.0, 0.35, cDepth);
+          float ca = web * ${caustic.toFixed(3)} * 2.85 * uCausticStrength * boundsMask * facing * subMask;
+          totalEmissiveRadiance += uCausticColor * ca;
         }`
       )
     }
@@ -221,41 +335,197 @@ function shadeWater(mat) {
   mat.onBeforeCompile = (shader) => {
     shader.uniforms.uShadeTime = shadeU.uTime
     shader.uniforms.uWaterRect = waterU.rect
+    shader.uniforms.uWaterImpact = waterU.impact
+    shader.uniforms.uLightDir = waterU.lightDir
+    shader.uniforms.uLightCol = waterU.causticColor
+    shader.uniforms.uLightStr = waterU.causticStrength
+    shader.uniforms.uSkyCol = horizonU.day
+    shader.uniforms.uDarkness = horizonU.k
     shader.vertexShader =
-      'varying vec3 vShadeW;\n' +
-      shader.vertexShader.replace(
-        '#include <project_vertex>',
-        '#include <project_vertex>\n vShadeW = (modelMatrix * vec4(transformed, 1.0)).xyz;'
-      )
-    let fs = 'varying vec3 vShadeW;\nuniform float uShadeTime;\nuniform vec4 uWaterRect;\n' + shader.fragmentShader
-    fs = fs.replace(
-      '#include <alphamap_fragment>',
-      `#include <alphamap_fragment>
-      {
-        float rad = clamp(length(vShadeW.xz * vec2(0.125, 0.25)), 0.0, 1.0);
-        diffuseColor.a *= mix(1.0, 0.55, smoothstep(0.2, 0.75, rad));
-        vec3 wv = normalize(cameraPosition - vShadeW);
-        float wf = pow(1.0 - abs(wv.y), 2.0);
-        diffuseColor.a = clamp(diffuseColor.a * (0.85 + 0.3 * wf), 0.0, 1.0);
-      }`
-    )
+      `varying vec3 vShadeW;
+varying float vWaveH;
+uniform float uShadeTime;
+uniform vec4 uWaterRect;
+uniform float uWaterImpact;
+` +
+      shader.vertexShader
+        .replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          {
+            vec3 w0 = (modelMatrix * vec4(transformed, 1.0)).xyz;
+            float wt = uShadeTime;
+            float h =
+              sin(w0.x * 1.15 + w0.z * 0.65 + wt * 1.35) * 0.036 +
+              sin(w0.x * -0.85 + w0.z * 1.55 - wt * 1.10) * 0.028 +
+              sin(w0.x * 2.15 - w0.z * 1.75 + wt * 1.95) * 0.016 +
+              cos(w0.x * 0.55 - w0.z * 2.45 + wt * 1.50) * 0.012;
+            if (uWaterImpact > 0.001) {
+              float impD = length(w0.xz - vec2(0.0, 0.72));
+              h += sin(impD * 9.5 - uWaterImpact * 14.0) * exp(-impD * 0.85) * sin(uWaterImpact * 3.14159) * 0.095;
+            }
+            vec2 ewV = min(w0.xz - uWaterRect.xy, uWaterRect.zw - w0.xz);
+            float edgeCalm = mix(0.68, 1.0, smoothstep(0.0, 0.40, min(ewV.x, ewV.y)));
+            h *= edgeCalm;
+            transformed.z += h;
+            vWaveH = h;
+          }`
+        )
+        .replace(
+          '#include <project_vertex>',
+          '#include <project_vertex>\n vShadeW = (modelMatrix * vec4(transformed, 1.0)).xyz;'
+        )
+    let fs =
+      `varying vec3 vShadeW;
+varying float vWaveH;
+uniform float uShadeTime;
+uniform vec4 uWaterRect;
+uniform float uWaterImpact;
+uniform vec3 uLightDir;
+uniform vec3 uLightCol;
+uniform float uLightStr;
+uniform vec3 uSkyCol;
+uniform float uDarkness;
+vec3 waterRipples(vec2 p, float t, float imp) {
+  vec2 g = vec2(0.0);
+  float crest = 0.0;
+  // Macro swells aligned with vertex wave displacement
+  float p1 = p.x * 1.15 + p.y * 0.65 + t * 1.35;
+  float p2 = p.x * -0.85 + p.y * 1.55 - t * 1.10;
+  float p3 = p.x * 2.15 - p.y * 1.75 + t * 1.95;
+  float p4 = p.x * 0.55 - p.y * 2.45 + t * 1.50;
+  g += cos(p1) * 0.062 * vec2(1.15, 0.65);
+  g += cos(p2) * 0.052 * vec2(-0.85, 1.55);
+  g += cos(p3) * 0.034 * vec2(2.15, -1.75);
+  g += -sin(p4) * 0.026 * vec2(0.55, -2.45);
+  crest += sin(p1) * 0.32 + sin(p2) * 0.28 + sin(p3) * 0.20 + cos(p4) * 0.14;
+  // Organic domain-warped medium & crisp capillary wavelets (peaked crests, smooth troughs)
+  vec2 q = p + vec2(sin(p.y * 1.45 + t * 0.90), cos(p.x * 1.55 - t * 0.80)) * 0.26;
+  float r1 = q.x * 3.5 + q.y * 2.1 - t * 2.35;
+  float r2 = q.x * -2.7 + q.y * 4.4 + t * 2.05;
+  float r3 = q.x * 5.8 - q.y * 3.9 + t * 2.85;
+  float r4 = q.x * -4.5 - q.y * 6.3 - t * 2.55;
+  float r5 = q.x * 8.4 + q.y * 5.7 - t * 3.40;
+  float r6 = q.x * -6.9 + q.y * 9.2 + t * 3.10;
+  g += (cos(r1) + 0.65 * cos(2.0 * r1)) * 0.020 * vec2(3.5, 2.1);
+  g += (cos(r2) + 0.65 * cos(2.0 * r2)) * 0.017 * vec2(-2.7, 4.4);
+  g += (cos(r3) + 0.55 * cos(2.0 * r3)) * 0.011 * vec2(5.8, -3.9);
+  g += (cos(r4) + 0.55 * cos(2.0 * r4)) * 0.009 * vec2(-4.5, -6.3);
+  g += cos(r5) * 0.0055 * vec2(8.4, 5.7);
+  g += cos(r6) * 0.0045 * vec2(-6.9, 9.2);
+  crest += (sin(r1) + sin(r2)) * 0.24 + (sin(r3) + sin(r4)) * 0.16 + (sin(r5) + sin(r6)) * 0.08;
+  // Gentle dual-center aquarium circulation / fish surface rings
+  vec2 rc1 = p - vec2(-1.05, -0.30);
+  float rd1 = length(rc1) + 0.001;
+  float rph1 = rd1 * 5.8 - t * 2.5;
+  float renv1 = exp(-rd1 * 0.45) * 0.026;
+  g += (rc1 / rd1) * cos(rph1) * 5.8 * renv1;
+  crest += sin(rph1) * renv1 * 9.0;
+  vec2 rc2 = p - vec2(1.45, 0.25);
+  float rd2 = length(rc2) + 0.001;
+  float rph2 = rd2 * 6.6 - t * 2.8 + 1.4;
+  float renv2 = exp(-rd2 * 0.52) * 0.022;
+  g += (rc2 / rd2) * cos(rph2) * 6.6 * renv2;
+  crest += sin(rph2) * renv2 * 8.0;
+  // Expanding plunge impact ripples
+  if (imp > 0.001) {
+    vec2 ic = p - vec2(0.0, 0.72);
+    float id = length(ic) + 0.001;
+    float iph = id * 9.5 - imp * 14.0;
+    float ienv = exp(-id * 0.78) * sin(imp * 3.14159);
+    g += (ic / id) * cos(iph) * 0.48 * ienv;
+    crest += pow(sin(iph) * 0.5 + 0.5, 2.0) * ienv * 1.5;
+  }
+  return vec3(g, crest);
+}
+` + shader.fragmentShader
     fs = fs.replace(
       '#include <color_fragment>',
       `#include <color_fragment>
       {
-        vec2 wuv = vShadeW.xz * 0.45 + vec2(uShadeTime * 0.020, -uShadeTime * 0.014);
-        float ws = sin(wuv.x * 2.3 + uShadeTime * 0.07) * sin(wuv.y * 1.9 - uShadeTime * 0.05);
-        diffuseColor.rgb += vec3(0.10, 0.22, 0.26) * (smoothstep(0.2, 1.0, abs(ws)) * 0.10);
+        vec3 rw = waterRipples(vShadeW.xz, uShadeTime, uWaterImpact);
+        vec3 wn = normalize(vec3(-rw.x, 1.0, -rw.y));
+        vec3 V = normalize(cameraPosition - vShadeW);
+        vec3 N = gl_FrontFacing ? wn : -wn;
+        vec3 L = normalize(uLightDir);
+        float ndv = clamp(dot(N, V), 0.0, 1.0);
+        float fresnel = 0.04 + 0.96 * pow(1.0 - ndv, 3.8);
+        vec3 R = reflect(-V, N);
+        // High-contrast reflected sky gradient (dark rim -> bright horizon -> cool zenith)
+        // so every tilted ripple facet catches glossy light/dark reflection across the whole tank
+        vec3 skyRim = mix(vec3(0.05, 0.22, 0.30), vec3(0.02, 0.06, 0.12), uDarkness);
+        vec3 skyHor = mix(uSkyCol * 1.18 + vec3(0.06, 0.10, 0.12), vec3(0.14, 0.22, 0.38), uDarkness * 0.65);
+        vec3 skyZen = mix(vec3(0.16, 0.48, 0.84), vec3(0.03, 0.07, 0.18), uDarkness);
+        float horBand = exp(-pow((R.y - 0.22) * 4.2, 2.0));
+        vec3 skyRefl = mix(skyRim, skyZen, smoothstep(-0.08, 0.55, R.y));
+        skyRefl = mix(skyRefl, skyHor, clamp(horBand * 0.85, 0.0, 1.0));
+        float crest = smoothstep(-0.55, 0.95, rw.z);
+        float slope = clamp(length(rw.xy) * 1.55, 0.0, 1.0);
         vec2 ew = min(vShadeW.xz - uWaterRect.xy, uWaterRect.zw - vShadeW.xz);
-        float edgeMask = 1.0 - smoothstep(0.0, 0.28, min(ew.x, ew.y));
-        vec3 we2 = normalize(cameraPosition - vShadeW);
-        float wf2 = pow(1.0 - abs(we2.y), 2.0);
-        diffuseColor.rgb += vec3(0.35, 0.55, 0.60) * (edgeMask * (0.15 + 0.85 * wf2) * 0.05);
+        float edgeDist = min(ew.x, ew.y);
+        float meniscus = (1.0 - smoothstep(0.03, 0.20, edgeDist)) * (0.72 + 0.45 * smoothstep(-0.05, 0.05, vWaveH));
+        float splashRing = 0.0;
+        if (uWaterImpact > 0.001) {
+          float impD = length(vShadeW.xz - vec2(0.0, 0.72));
+          float impR = sin(impD * 9.5 - uWaterImpact * 14.0) * 0.5 + 0.5;
+          splashRing = pow(impR, 2.0) * exp(-impD * 0.82) * sin(uWaterImpact * 3.14159);
+        }
+        if (gl_FrontFacing) {
+          vec3 deepCol = mix(vec3(0.05, 0.26, 0.36), vec3(0.02, 0.09, 0.15), uDarkness);
+          vec3 crestCol = mix(vec3(0.18, 0.62, 0.76), vec3(0.07, 0.24, 0.36), uDarkness);
+          // Slope-based glassy facet shading (wave faces tilted toward light vs away)
+          float facetLight = smoothstep(-0.28, 0.42, dot(wn.xz, normalize(L.xz + vec2(0.0001))) * 0.85 + rw.y * 0.45);
+          vec3 waterCol = mix(deepCol, crestCol, clamp(crest * 0.48 + facetLight * 0.52, 0.0, 1.0));
+          vec3 col = mix(waterCol, skyRefl, clamp(fresnel * 0.86 + horBand * 0.22 * slope, 0.0, 0.90));
+          // Crisp glossy sun/moon specular glint (tighter lobes: zero cloudy fog over fish)
+          vec3 H = normalize(L + V);
+          float ndh = max(dot(N, H), 0.0);
+          float specGloss = pow(ndh, 68.0) * 0.26;
+          float specSparkle = pow(ndh, 280.0) * 1.55;
+          float spec = (specGloss + specSparkle) * clamp(uLightStr, 0.25, 1.35);
+          // Sharp refracted highlight lines along steep ripple ridges
+          float ridgeLight = pow(smoothstep(0.22, 0.88, slope), 1.6) * smoothstep(0.32, 0.92, crest) * (0.24 + 0.18 * clamp(uLightStr, 0.2, 1.2));
+          col += uLightCol * (spec + ridgeLight);
+          col += mix(vec3(0.58, 0.90, 0.98), uLightCol, 0.4) * (meniscus * (0.30 + 0.42 * fresnel));
+          col += vec3(0.58, 0.90, 0.98) * (splashRing * 0.55);
+          diffuseColor.rgb = col;
+          // Crystal-clear wave troughs so fish & Voronoi caustics pop; glossy facets & sparkles stand out
+          diffuseColor.a = clamp(
+            diffuseColor.a * (0.46 + 0.54 * crest) +
+            fresnel * 0.32 +
+            horBand * slope * 0.14 +
+            min(spec, 0.78) * 0.44 +
+            ridgeLight * 0.36 +
+            meniscus * 0.26 +
+            splashRing * 0.36,
+            0.06,
+            0.84
+          );
+        } else {
+          // Underside of the water surface (Snell's window + grazing Total Internal Reflection)
+          float tir = smoothstep(0.22, 0.80, 1.0 - ndv);
+          vec2 laz = normalize(L.xz + vec2(0.0001));
+          float underRipple = smoothstep(-0.36, 0.36, dot(wn.xz, laz) * 1.35 + rw.y * 0.85 + rw.z * 0.22);
+          float underRidge = pow(smoothstep(0.20, 0.82, slope), 1.5) * smoothstep(0.35, 0.95, crest);
+          vec3 underDark = mix(vec3(0.05, 0.26, 0.36), vec3(0.02, 0.09, 0.15), uDarkness);
+          vec3 underSilver = mix(vec3(0.46, 0.86, 0.96), skyHor * 0.95 + vec3(0.14, 0.30, 0.38), 0.52);
+          vec3 col = mix(underDark, underSilver, clamp(tir * 0.45 + underRipple * 0.62, 0.0, 1.0));
+          float underGlint = pow(max(dot(wn, normalize(L + vec3(0.0, 0.85, 0.0))), 0.0), 32.0) * slope * clamp(uLightStr, 0.25, 1.25);
+          col += uLightCol * (underGlint * 0.72 + underRidge * 0.42);
+          col += mix(vec3(0.62, 0.94, 1.0), uLightCol, 0.35) * (meniscus * 0.48);
+          col += vec3(0.58, 0.90, 0.98) * (splashRing * 0.45);
+          diffuseColor.rgb = col;
+          diffuseColor.a = clamp(
+            diffuseColor.a * 0.95 + tir * 0.22 + underRipple * 0.22 + underRidge * 0.18 + meniscus * 0.28 + splashRing * 0.30,
+            0.12,
+            0.78
+          );
+        }
       }`
     )
     shader.fragmentShader = fs
   }
-  mat.customProgramCacheKey = () => 'shade-water-basic'
+  mat.customProgramCacheKey = () => 'shade-water-ripples'
   return mat
 }
 function shadeVolume(mat) {
@@ -527,10 +797,10 @@ function buildScene({ liteWater = false } = {}) {
     actx.fillStyle = g
     actx.fillRect(fx, fy, fw, fh)
   }
-  edgeFade(0, 0, 61, 0, 0, 0, 61, 256) 
-  edgeFade(512, 0, 451, 0, 451, 0, 61, 256) 
-  edgeFade(0, 0, 0, 31, 0, 0, 512, 31) 
-  edgeFade(0, 256, 0, 225, 0, 225, 512, 31) 
+  edgeFade(0, 0, 10, 0, 0, 0, 10, 256) 
+  edgeFade(512, 0, 502, 0, 502, 0, 10, 256) 
+  edgeFade(0, 0, 0, 6, 0, 0, 512, 6) 
+  edgeFade(0, 256, 0, 250, 0, 250, 512, 6) 
   const waterAlphaTex = new THREE.CanvasTexture(alphaCanvas)
   waterAlphaTex.wrapS = waterAlphaTex.wrapT = THREE.ClampToEdgeWrapping
   disposables.push(waterAlphaTex)
@@ -544,7 +814,7 @@ function buildScene({ liteWater = false } = {}) {
     toneMapped: false,
   })
   if (!liteWater) shadeWater(waterMat)
-  const water = mesh('water', new THREE.PlaneGeometry(8, 4), waterMat)
+  const water = mesh('water', new THREE.PlaneGeometry(8, 4, liteWater ? 1 : 48, liteWater ? 1 : 24), waterMat)
   water.rotation.x = -Math.PI / 2
   water.position.y = 4
   water.renderOrder = 3
@@ -967,6 +1237,10 @@ export default memo(function AquariumDivePrototype({ integrated = false, onHealt
           tSky: { value: skyRT.texture },
           uDistort: { value: 0 },
           uDissolve: { value: 0 },
+          uBreach: { value: 0 },
+          uSplash: { value: 0 },
+          uBubbles: { value: 0 },
+          uSubmerge: { value: 0 },
           uTime: { value: 0 },
           uAspect: { value: 1 },
           uTankRect: { value: new THREE.Vector4(0.5, 0.5, 0.5, 0.5) },
@@ -984,6 +1258,10 @@ export default memo(function AquariumDivePrototype({ integrated = false, onHealt
           uniform sampler2D tSky;
           uniform float uDistort;
           uniform float uDissolve;
+          uniform float uBreach;
+          uniform float uSplash;
+          uniform float uBubbles;
+          uniform float uSubmerge;
           uniform float uTime;
           uniform float uAspect;
           uniform vec4 uTankRect;
@@ -1009,23 +1287,113 @@ export default memo(function AquariumDivePrototype({ integrated = false, onHealt
             vec2 d = min(uv - r.xy, r.zw - uv);
             return smoothstep(0.0, feather, min(d.x, d.y));
           }
+          vec2 bubbleLayer(vec2 auv, float scale, float speed, float seed, float rise, float thresh) {
+            vec2 bp = auv * scale;
+            bp.y -= rise + uTime * speed;
+            vec2 id = floor(bp);
+            vec2 f = fract(bp) - 0.5;
+            float rnd = hash21(id + seed);
+            if (rnd < thresh) return vec2(0.0);
+            vec2 off = (vec2(hash21(id + seed + 3.1), hash21(id + seed + 7.7)) - 0.5) * 0.48;
+            off.x += sin(uTime * 2.2 + rnd * 19.0) * 0.05;
+            float r = mix(0.055, 0.22, pow(fract(rnd * 17.3), 1.4));
+            vec2 q = (f - off) / r;
+            float d = length(q);
+            float body = 1.0 - smoothstep(0.74, 1.0, d);
+            float rim = smoothstep(0.58, 0.94, d) * body;
+            float glint = (1.0 - smoothstep(0.12, 0.32, length(q - vec2(-0.34, 0.34)))) * body;
+            return vec2(body * 0.10 + rim * 0.38, glint * 0.78);
+          }
           void main() {
             vec2 uv = vUv;
             vec2 auv = vec2(uv.x * uAspect, uv.y);
+            vec2 centered = (uv - 0.5) * vec2(uAspect, 1.0);
+            float rad = length(centered);
             float interior = softRectMask(uv, uTankRect, 0.035);
             float t = uTime;
-            float n1 = fbm(auv * 3.0 + vec2(t * 0.08, t * 0.05));
-            float n2 = fbm(auv * 3.0 + vec2(4.7, 9.2) - vec2(t * 0.06, t * 0.04));
-            vec2 refr = (vec2(n1, n2) - 0.5) * (0.006 + 0.019 * uDistort) * uDistort * vec2(0.7, 1.0);
-            vec4 sceneSharp = texture2D(tScene, uv);
-            vec4 sceneRefr = texture2D(tScene, uv + refr * interior);
-            vec4 sceneCol = mix(sceneSharp, sceneRefr, interior);
-            vec4 skyCol = texture2D(tSky, uv);
-            float mn = fbm(auv * 2.5 + vec2(t * 0.02, -t * 0.015));
+
+            // Organic waterline meniscus sweeping upward across the lens during water breach
+            float waveN = fbm(vec2(uv.x * 5.5 + t * 0.45, t * 0.25)) - 0.5;
+            float waveLine = 0.022 * sin(uv.x * 7.5 + t * 2.6) + 0.011 * sin(uv.x * 16.5 - t * 3.8) + waveN * 0.028;
+            float waterY = mix(-0.14, 1.16, uBreach) + waveLine * sin(uBreach * 3.14159);
+            float belowLine = 1.0 - smoothstep(waterY - 0.038, waterY + 0.028, uv.y);
+            float meniscusActive = smoothstep(0.01, 0.08, uBreach) * (1.0 - smoothstep(0.90, 0.99, uBreach));
+            float foamVar = 0.55 + 0.45 * fbm(vec2(uv.x * 14.0 - t * 0.9, uv.y * 8.0));
+            float meniscusBand = exp(-pow((uv.y - waterY) / 0.036, 2.0)) * meniscusActive;
+            float meniscusDark = exp(-pow((uv.y - (waterY - 0.016)) / 0.020, 2.0)) * meniscusActive;
+            float meniscusCrest = exp(-pow((uv.y - waterY) / 0.0085, 2.0)) * meniscusActive * foamVar;
+
+            // Liquid refraction + meniscus lens bend + expanding splash shockwave
+            float n1 = fbm(auv * 3.0 + vec2(t * 0.09, t * 0.06));
+            float n2 = fbm(auv * 3.0 + vec2(4.7, 9.2) - vec2(t * 0.07, t * 0.05));
+            float wetMask = max(interior, belowLine * (1.0 - uDissolve * 0.85));
+            vec2 refr = (vec2(n1, n2) - 0.5) * (0.006 + 0.022 * uDistort) * uDistort * vec2(0.75, 1.0) * wetMask;
+            refr.y += meniscusBand * 0.032;
+            vec2 dir = rad > 0.0001 ? centered / rad : vec2(0.0);
+            float shockR = mix(0.06, 0.94, uBreach);
+            float shockRing = exp(-pow((rad - shockR) / 0.095, 2.0)) * uSplash;
+            refr += dir * shockRing * 0.016;
+
+            // Sample scene with subtle edge chromatic aberration during splash impact
+            vec2 sampleUv = clamp(uv + refr, vec2(0.001), vec2(0.999));
+            vec4 sceneCol;
+            if (uSplash > 0.01) {
+              vec2 ca = (uv - 0.5) * (0.007 * uSplash);
+              sceneCol = vec4(
+                texture2D(tScene, clamp(sampleUv + ca, vec2(0.001), vec2(0.999))).r,
+                texture2D(tScene, sampleUv).g,
+                texture2D(tScene, clamp(sampleUv - ca, vec2(0.001), vec2(0.999))).b,
+                1.0
+              );
+            } else {
+              sceneCol = texture2D(tScene, sampleUv);
+            }
+            vec4 skyCol = texture2D(tSky, clamp(uv + refr * (1.0 - uDissolve), vec2(0.001), vec2(0.999)));
+
+            // Submerge smoothly into deep aquatic ocean right below the waterline & dissolve out outdoor grass
+            float mn = fbm(auv * 2.5 + vec2(t * 0.025, -t * 0.02));
             float edge = mix(1.25, -0.25, uDissolve);
-            float mask = smoothstep(edge - 0.22, edge + 0.08, mn);
-            sceneCol.rgb = mix(sceneCol.rgb, sceneCol.rgb * 0.92 + vec3(0.020, 0.035, 0.050), uDissolve * 0.35 * (1.0 - mask));
-            gl_FragColor = mix(sceneCol, skyCol, mask);
+            float noiseMask = smoothstep(edge - 0.22, edge + 0.08, mn);
+            float plungeMask = belowLine * smoothstep(0.08, 0.92, uBreach) * smoothstep(0.0, 0.65, uDissolve * 1.1 + uBreach * 0.55);
+            float mask = max(noiseMask, clamp(plungeMask, 0.0, 1.0));
+            float subTint = belowLine * meniscusActive * 0.55 * (1.0 - mask);
+            sceneCol.rgb = mix(sceneCol.rgb, sceneCol.rgb * vec3(0.66, 0.90, 1.02) + vec3(0.018, 0.075, 0.11), subTint);
+
+            vec4 col = mix(sceneCol, skyCol, mask);
+
+            // Subtle underwater teal depth wash that fades smoothly to 0 before p=0.94 handoff
+            if (uSubmerge > 0.005) {
+              vec3 deepTint = vec3(0.07, 0.29, 0.39);
+              col.rgb = mix(col.rgb, col.rgb * vec3(0.76, 0.95, 1.04) + deepTint * 0.24, uSubmerge * belowLine * 0.58);
+              float rayX = uv.x * 7.5 + uv.y * 1.45;
+              float rays = pow(sin(rayX + t * 0.45) * 0.5 + 0.5, 3.0) * 0.65
+                         + pow(sin(rayX * 1.73 - t * 0.32 + 2.1) * 0.5 + 0.5, 4.0) * 0.35;
+              float rayFade = smoothstep(0.18, 0.98, uv.y) * (1.0 - smoothstep(0.62, 1.12, rad));
+              col.rgb += vec3(0.32, 0.78, 0.90) * (rays * rayFade * uSubmerge * belowLine * 0.18);
+              float vig = smoothstep(0.40, 1.16, rad) * uSubmerge * belowLine;
+              col.rgb *= 1.0 - vig * 0.22;
+            }
+
+            // Realistic translucent waterline meniscus (dark refraction underside + soft shimmering crest)
+            col.rgb *= 1.0 - meniscusDark * 0.18;
+            col.rgb += vec3(0.20, 0.66, 0.80) * (meniscusBand * 0.18);
+            col.rgb += vec3(0.78, 0.96, 1.0) * (meniscusCrest * 0.26);
+            col.rgb += vec3(0.40, 0.82, 0.94) * (shockRing * 0.10);
+
+            // Procedural GoPro-style bubble rush strictly UNDERWATER (belowLine) framing the lens edges
+            if (uBubbles > 0.005 && belowLine > 0.01) {
+              float edgeBias = 0.24 + 0.76 * smoothstep(0.20, 0.76, rad);
+              float rise = uBreach * 4.2 + uDissolve * 3.0;
+              vec2 b1 = bubbleLayer(auv, 6.8, 1.35, 13.7, rise * 1.15, 0.78);
+              vec2 b2 = bubbleLayer(auv + vec2(0.37, 0.19), 11.8, 1.95, 41.3, rise * 1.65, 0.76);
+              float bMask = uBubbles * belowLine * edgeBias;
+              float bRim = (b1.x + b2.x * 0.82) * bMask;
+              float bGlint = (b1.y + b2.y * 0.82) * bMask;
+              col.rgb = mix(col.rgb, col.rgb * 0.86 + vec3(0.40, 0.86, 0.96), clamp(bRim, 0.0, 0.62));
+              col.rgb += vec3(0.92, 0.99, 1.0) * clamp(bGlint * 0.62, 0.0, 0.78);
+            }
+
+            gl_FragColor = col;
           }
         `,
         toneMapped: false,
@@ -1056,11 +1424,21 @@ export default memo(function AquariumDivePrototype({ integrated = false, onHealt
       }
       const tr = ensureTransition()
       const u = tr.quadMat.uniforms
-      u.uDistort.value = smooth(Math.min(Math.max((p - 0.62) / 0.22, 0), 1))
-      u.uDissolve.value = smooth(Math.min(Math.max((p - 0.80) / 0.14, 0), 1))
+      const breachRaw = Math.min(Math.max((p - 0.72) / 0.11, 0), 1)
+      const splashRaw = Math.min(Math.max((p - 0.74) / 0.15, 0), 1)
+      const bubbleIn = smooth(Math.min(Math.max((p - 0.74) / 0.05, 0), 1))
+      const bubbleOut = 1 - smooth(Math.min(Math.max((p - 0.88) / 0.055, 0), 1))
+      const subIn = smooth(Math.min(Math.max((p - 0.76) / 0.08, 0), 1))
+      u.uDistort.value = smooth(Math.min(Math.max((p - 0.62) / 0.20, 0), 1))
+      u.uDissolve.value = smooth(Math.min(Math.max((p - 0.75) / 0.18, 0), 1))
+      u.uBreach.value = smooth(breachRaw)
+      u.uSplash.value = Math.sin(splashRaw * Math.PI)
+      u.uBubbles.value = bubbleIn * bubbleOut
+      u.uSubmerge.value = subIn * bubbleOut
       u.uTime.value = tSec % 3600
       u.uAspect.value = camera.aspect || 1
       if (tankRectUV()) u.uTankRect.value.copy(_rect)
+      else if (p > 0.70) u.uTankRect.value.set(-0.2, -0.2, 1.2, 1.2)
       else u.uTankRect.value.set(0.5, 0.5, 0.5, 0.5)
       setInstallVisible(true)
       renderer.setRenderTarget(tr.sceneRT)
@@ -1121,22 +1499,40 @@ export default memo(function AquariumDivePrototype({ integrated = false, onHealt
 
     const applyProgress = (p) => {
       const { pos, tgt } = sampleKeys(p)
-      let px = pos[0], py = pos[1], pz = pos[2]
       const aspectNow = camera.aspect || 1
+      const swoopScale = aspectNow < 0.85 ? 0.52 : 1
+      let px = pos[0] * swoopScale, py = pos[1], pz = pos[2]
+      const tx = tgt[0] * swoopScale, ty = tgt[1], tz = tgt[2]
       if (aspectNow < 0.7) {
-        const k = 1 + 0.35 * (1 - smooth(Math.min(Math.max((p - 0.7) / 0.2, 0), 1)))
-        px = tgt[0] + (pos[0] - tgt[0]) * k
-        py = tgt[1] + (pos[1] - tgt[1]) * k
-        pz = tgt[2] + (pos[2] - tgt[2]) * k
+        const k = 1 + 0.35 * (1 - smooth(Math.min(Math.max((p - 0.52) / 0.22, 0), 1)))
+        px = tx + (px - tx) * k
+        py = ty + (py - ty) * k
+        pz = tz + (pz - tz) * k
       }
+      // Subtle banking roll during the lateral swoop (0 at p=0 and p>=0.68)
+      const swoopArc = Math.sin(Math.min(Math.max((p - 0.04) / 0.62, 0), 1) * Math.PI)
+      const bank = -0.042 * swoopArc * swoopScale
+      camera.up.set(Math.sin(bank), Math.cos(bank), 0)
       camera.position.set(px, py, pz)
-      camera.lookAt(...tgt)
+      camera.lookAt(tx, ty, tz)
+
+      // Dynamic FOV push on plunge drop, then subtle underwater drag back to baseFov
+      const baseFov = aspectNow < 1 ? 62 : 45
+      const plungePush = Math.sin(Math.min(Math.max((p - 0.44) / 0.36, 0), 1) * Math.PI) * 7.2
+      const waterDrag = Math.sin(Math.min(Math.max((p - 0.78) / 0.16, 0), 1) * Math.PI) * -1.8
+      const nextFov = baseFov + plungePush + waterDrag
+      if (Math.abs(camera.fov - nextFov) > 0.01) {
+        camera.fov = nextFov
+        camera.updateProjectionMatrix()
+      }
+
+      waterU.impact.value = Math.min(Math.max((p - 0.69) / 0.16, 0), 1)
       const surfStops = [
         [0.0, 0.15],
-        [0.7, 0.35],
-        [0.8, 0.42],
-        [0.84, 0.5],
-        [0.86, 0.55],
+        [0.68, 0.34],
+        [0.76, 0.44],
+        [0.82, 0.54],
+        [0.86, 0.58],
       ]
       let surf = 0.15
       for (let i = 0; i < surfStops.length - 1; i++) {
@@ -1150,8 +1546,8 @@ export default memo(function AquariumDivePrototype({ integrated = false, onHealt
         }
         if (p > p1) surf = v1
       }
-      const kSub = smooth(Math.min(Math.max((p - 0.86) / 0.14, 0), 1))
-      const kEnter = smooth(Math.min(Math.max((p - 0.75) / 0.25, 0), 1))
+      const kSub = smooth(Math.min(Math.max((p - 0.84) / 0.16, 0), 1))
+      const kEnter = smooth(Math.min(Math.max((p - 0.74) / 0.24, 0), 1))
       waterMat.opacity = lerp(surf, 0.65, kSub)
       scene.fog.density = lerp(0.02, 0.075, kEnter)
       tmpBg.copy(baseBg).lerp(deepBg, kEnter)
@@ -1600,7 +1996,7 @@ export default memo(function AquariumDivePrototype({ integrated = false, onHealt
       const topY = inner ? minY + (inner.max.y - inner.min.y) * 0.88 : 4
       const cx = inner ? (inner.min.x + inner.max.x) / 2 : 0
       const cz = inner ? (inner.min.z + inner.max.z) / 2 : 0
-      w.scale.set(Math.max(W - 0.2, 0.001) / 8, Math.max(D - 0.2, 0.001) / 4, 1)
+      w.scale.set(Math.max(W - 0.08, 0.001) / 8, Math.max(D - 0.08, 0.001) / 4, 1)
       w.position.set(cx, topY, cz)
       w.updateMatrixWorld(true)
       if (vol) {
@@ -1641,6 +2037,12 @@ export default memo(function AquariumDivePrototype({ integrated = false, onHealt
       key.shadow.intensity = environment.shadowFactor
       state.color.fromArray(environment.keyColor).lerp(state.warm.fromArray(environment.skyGlow),
         0.65 * (1 - sunHeight) ** 2 * sunShare)
+      waterU.lightDir.value.copy(state.direction)
+      state.causticBase = (0.36 + 0.84 * (1 - environment.darkness)) * (0.68 + 0.32 * Math.sin(elevation))
+      waterU.causticColor.value
+        .copy(CAUSTIC_DAY)
+        .lerp(state.color, 0.58)
+        .lerp(CAUSTIC_MOON, environment.darkness * 0.62)
       if (shadowAnchors) {
         const a = shadowAnchors
         key.getWorldPosition(state.direction).sub(state.target)
@@ -1692,6 +2094,7 @@ export default memo(function AquariumDivePrototype({ integrated = false, onHealt
       horizonU.night.value.fromArray(environment.skyHorizon)
       const dim = (1 - 0.45 * kReveal) * (1 - 0.25 * kEnter)
       updateWorldLighting()
+      waterU.causticStrength.value = (worldLighting.causticBase ?? 1) * dim
       worldLights.ambient.color.fromArray(environment.ambientColor)
       worldLights.ambient.intensity = environment.ambientIntensity * dim
       worldLights.hemi.color.fromArray(environment.hemiSky)
@@ -1705,14 +2108,12 @@ export default memo(function AquariumDivePrototype({ integrated = false, onHealt
       _pocD.fromArray(environment.fog).lerp(POC_DEEP, kEnter)
       scene.fog.color.copy(_pocD)
       if (titleState.group && titleState.mat) {
-        titleState.group.position.y =
-          titleState.baseY + 0.3 * smooth(Math.min(Math.max((p - 0.2) / 0.4, 0), 1))
-        titleState.group.rotation.x = -0.04 * smooth(Math.min(Math.max((p - 0.5) / 0.15, 0), 1))
-        const tLeave = smooth(Math.min(Math.max((p - 0.45) / 0.45, 0), 1))
-        titleState.group.position.y += 1.2 * tLeave
-        titleState.group.position.z = titleState.baseZ - 1.0 * tLeave
-        titleState.group.scale.setScalar(titleState.baseS * (1 - 0.2 * tLeave))
-        titleState.group.rotation.x += -0.06 * tLeave
+        const tRise = smooth(Math.min(Math.max((p - 0.10) / 0.26, 0), 1))
+        const tLeave = smooth(Math.min(Math.max((p - 0.26) / 0.26, 0), 1))
+        titleState.group.position.y = titleState.baseY + 0.45 * tRise + 2.85 * tLeave
+        titleState.group.position.z = titleState.baseZ - 2.1 * tLeave
+        titleState.group.scale.setScalar(titleState.baseS * (1 - 0.26 * tLeave))
+        titleState.group.rotation.x = -0.06 * tRise - 0.16 * tLeave
         _titleC.copy(TITLE_LIGHT).lerp(TITLE_DARK, k)
         titleState.mat.color.copy(_titleC)
         titleState.mat.emissive.copy(_titleC)
@@ -1722,6 +2123,9 @@ export default memo(function AquariumDivePrototype({ integrated = false, onHealt
         _waterC.fromArray(environment.waterVolume)
         waterVolMat.color.copy(_waterC)
       }
+      const diveScatter =
+        smooth(Math.min(Math.max((p - 0.66) / 0.14, 0), 1)) *
+        (1 - smooth(Math.min(Math.max((p - 0.84) / 0.10, 0), 1)))
       const swimOne = (rec, tSec, snap) => {
         const fg = rec.node
         if (!fg) return
@@ -1737,16 +2141,17 @@ export default memo(function AquariumDivePrototype({ integrated = false, onHealt
           fg.rotation.set(0, rec.rotY != null ? rec.rotY : fg.rotation.y, 0)
         } else {
           const w1 = tSec * c.speed + c.phase
-          const nx = rec.base.x + Math.sin(w1) * c.sway
-          const ny = rec.base.y + (0.75 * Math.sin(tSec * (c.speed + 0.4) + c.phase * 1.7) + 0.25 * Math.sin(tSec * (c.speed * 2.13 + 0.85) + c.phase * 2.9)) * c.bob
-          const nz = rec.base.z + Math.sin(tSec * (c.speed * 0.7) + c.phase * 0.6) * c.depth
+          const dirX = rec.base.x >= 0 ? 1 : -1
+          const nx = rec.base.x + Math.sin(w1) * c.sway + dirX * diveScatter * 0.72
+          const ny = rec.base.y + (0.75 * Math.sin(tSec * (c.speed + 0.4) + c.phase * 1.7) + 0.25 * Math.sin(tSec * (c.speed * 2.13 + 0.85) + c.phase * 2.9)) * c.bob - diveScatter * 0.22
+          const nz = rec.base.z + Math.sin(tSec * (c.speed * 0.7) + c.phase * 0.6) * c.depth - diveScatter * 0.25
           fg.position.x = r ? clampQ(nx, r.min.x, r.max.x) : nx
           fg.position.y = r ? clampQ(ny, r.min.y, r.max.y) : ny
           fg.position.z = r ? clampQ(nz, r.min.z, r.max.z) : nz
           const baseY = rec.rotY != null ? rec.rotY : fg.rotation.y
-          fg.rotation.y = baseY + 0.12 * Math.sin(tSec * 0.11 + c.phase * 2.3) + 0.05 * Math.sin(w1 * 2 + c.phase)
-          fg.rotation.z = Math.sin(tSec * 0.7 + c.phase) * 0.03
-          fg.rotation.x = Math.sin(tSec * 0.6 + c.phase) * 0.025
+          fg.rotation.y = baseY + 0.12 * Math.sin(tSec * 0.11 + c.phase * 2.3) + 0.05 * Math.sin(w1 * 2 + c.phase) - dirX * diveScatter * 0.26
+          fg.rotation.z = Math.sin(tSec * 0.7 + c.phase) * 0.03 + dirX * diveScatter * 0.09
+          fg.rotation.x = Math.sin(tSec * 0.6 + c.phase) * 0.025 + diveScatter * 0.08
         }
       }
       const walkShrimp = (rec, dt, tSec, snap) => {
