@@ -6,8 +6,8 @@ import { gsap, prefersReducedMotion } from '../animation/gsap.js'
 import './projects-motion.css'
 
 const N = projects.length
-const previewNames = ['Sinefolis', 'Crypto Assets NER', 'Emotion Classification', 'FootFit', 'DevPath', 'TixConzer']
-const previewImages = ['sinefolis', 'heuristic', 'emotion', 'footfit', 'devpath', 'tixconzer']
+const previewNames = ['Sinefolis', 'Crypto Assets NER', 'Emotion Classification', 'FootFit', 'DevPath', 'TixConzer', 'Aether-Vision']
+const previewImages = ['sinefolis', 'heuristic', 'emotion', 'footfit', 'devpath', 'tixconzer', 'aether-vision']
 
 function GitHubIcon() {
   return (

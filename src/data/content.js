@@ -4,6 +4,7 @@ const footfitBanner = "/projects/footfit-960.webp";
 const DevPathBanner = "/projects/devpath-960.webp";
 const TixConzerBanner = "/projects/tixconzer-960.webp";
 const SinefolisBanner = "/projects/sinefolis-960.webp";
+const AetherVisionBanner = "/projects/aether-vision-960.webp";
 
 export const profile = {
   name: 'Shane Anthony',
@@ -13,7 +14,7 @@ export const profile = {
 }
 
 export const stats = [
-  { label: 'Projects', value: '6' },
+  { label: 'Projects', value: '7' },
   { label: 'Skills', value: '30' },
   { label: 'GPA / 4.00', value: '3.48' },
 ]
@@ -483,6 +484,102 @@ export const projects = [
       ],
     },
     links: { github: 'https://github.com/SauHin/TixConzer' },
+  },
+  {
+    title: 'Aether-Vision — On-Device Dashcam Risk Anticipation',
+    role: 'Team Project',
+    year: '2026',
+    description:
+      'Uncertainty-aware deep learning PWA for dashcam collision anticipation, achieving 0.318 Val AP and 0.0088 Test ECE.',
+    banner: AetherVisionBanner,
+    detail: {
+      overview:
+        'Aether-Vision is an uncertainty-aware traffic risk and collision anticipation system designed to warn drivers 1–3 seconds before a potential hazard using only a smartphone dashcam. Built on 1,500 real Nexar dashcam videos with a strict video-level anti-leakage protocol, the system combines pretrained visual and object perception with a causal Spatial-Object Motion-GRU ensemble trained from scratch, calibrated with Platt scaling and deployed as a 100% offline ONNX Runtime Web PWA.',
+      sections: [
+        {
+          type: 'methodology',
+          title: 'Architecture & Pipeline',
+          items: [
+            {
+              number: '01',
+              title: 'Dual-Stream Perception',
+              text: 'Samples dashcam video at 4 FPS across a strictly causal 16-frame (4-second) rolling window, pairing frozen MobileNetV3-Small appearance embeddings (576-d) with deterministic YOLO11s spatial object-kinematics descriptors (40-d) across six road-actor classes.',
+            },
+            {
+              number: '02',
+              title: 'Spatial-Object Motion-GRU',
+              text: 'A compact causal unidirectional GRU with attention pooling (~497K parameters × 3 seeds) trained from scratch processes per-step motion deltas, motion energy, window-relative deviations, and multi-scale summaries to model closing speed and cut-in risk.',
+            },
+            {
+              number: '03',
+              title: 'Calibration & Uncertainty Abstain',
+              text: 'Platt scaling fitted via video-grouped validation CV keeps calibration error below 1%, 3-seed ensemble disagreement abstains when uncertain (-72.7% normal false positives), and Causal EMA (α = 0.50) prevents flickering alerts.',
+            },
+            {
+              number: '04',
+              title: 'On-Device Offline PWA',
+              text: 'Exported to ONNX (max numerical diff 2.38e-6 vs PyTorch) with FP16 weight packing and multi-threaded WASM SIMD (COOP/COEP), running 100% locally in mobile and desktop browsers on Cloudflare Workers with Live Cam and Demo modes.',
+            },
+          ],
+        },
+        {
+          type: 'dataset',
+          title: 'Dataset & Protocol',
+          text: 'Trained and evaluated on the Nexar Collision Prediction dataset containing 1,500 labeled dashcam videos (750 collision/near-miss, 750 normal), strictly split at the video level (70% train / 15% validation / 15% held-out test, seed 42) into 104,573 causal 4-second windows at 4 FPS (0.25s stride). Because only 4.6% of windows are hazardous, Average Precision (AP) is used as the primary metric instead of accuracy.',
+        },
+        {
+          type: 'results',
+          title: 'Results',
+          metrics: [
+            { value: '0.318', label: 'E4 Val AP (+87% vs Baseline)' },
+            { value: '0.841', label: 'E4 Val ROC-AUC' },
+            { value: '0.2618', label: 'E3 Held-Out Test AP (EMA 0.2644)' },
+            { value: '0.0088', label: 'Held-Out Test ECE (4× Calibrated)' },
+            { value: '-72.7%', label: 'Normal FP Reduction via Abstain' },
+            { value: '1.33s', label: 'Held-Out High-Tier Lead Time' },
+          ],
+        },
+        {
+          type: 'insights',
+          title: 'Experimental Progression & Key Findings',
+          items: [
+            {
+              text: 'Validation performance climbed steadily across iterations: Baseline 50/50 GRU (0.170 AP, 0.751 ROC-AUC) → E1 Natural Prior (0.196 AP, 0.791 ROC-AUC) → E3 3-Seed HybridMotionGRU (0.272 AP, 0.814 ROC-AUC) → E4 Spatial-Object Motion-GRU (0.318 AP, 0.841 ROC-AUC).',
+            },
+            {
+              text: 'In one-shot held-out evaluation on 221 unseen test videos (zero retuning), E3 outperformed the Baseline by +0.0757 AP (95% paired video-cluster bootstrap CI [+0.0107, +0.1283]), while locked Platt scaling reduced ECE 4× (0.0351 → 0.0088).',
+            },
+            {
+              text: 'The 3-seed Deep Ensemble ran 11.9× faster than 30-pass MC Dropout (16.39 ms vs 191.14 ms per window) with higher Val AP (0.2720 vs 0.2677); selective abstain retained 91.5% coverage while cutting classification error by 42.0% and normal false positives by 72.7%.',
+            },
+            {
+              text: 'Causal EMA (α = 0.50) cut false alert episodes by 42.9% (91 → 52) and kept 77% of normal test videos completely silent while maintaining a 1.33-second average warning lead time.',
+            },
+          ],
+        },
+        {
+          type: 'limitations',
+          title: 'Limitations',
+          items: [
+            { text: 'Assistive preview only, not a production-grade ADAS safety system; drivers must always keep full attention on the road.' },
+            { text: 'A single forward-facing camera without steering-angle or side-radar sensors cannot reliably distinguish side blind-spot turning collisions from normal oncoming traffic.' },
+            { text: 'Extreme lighting conditions such as dark night roads or heavy windshield glare reduce visual detail and make early risk scoring more challenging.' },
+            { text: 'Because hazardous windows represent only ~4.6% of driving footage, alert thresholds require balancing early recall against false-alarm rates in dense urban traffic.' },
+          ],
+        },
+      ],
+    },
+    technology: {
+      groups: [
+        { title: 'Deep Learning', items: ['PyTorch', 'MobileNetV3-Small', 'YOLO11s', 'Causal Motion-GRU'] },
+        { title: 'Calibration & Uncertainty', items: ['3-Seed Deep Ensemble', 'Platt Scaling', 'Epistemic Abstain', 'Causal EMA'] },
+        { title: 'On-Device Deployment', items: ['ONNX Runtime Web', 'WASM SIMD', 'PWA', 'Cloudflare Workers'] },
+      ],
+    },
+    links: {
+      github: 'https://github.com/ShaneAnthonyy/Aether-Vision',
+      live: 'https://aether-vision.shvne.workers.dev/',
+    },
   },
 ]
 

@@ -58,7 +58,8 @@ const cleanResting = async () => {
 const clean = cleanResting
 try {
  await key('Escape')
- const query=q, results=[]
+ const query=q, results=[], count=await evaluate('document.querySelectorAll(".tidal-card").length')
+ assert.ok(count>=7, `expected at least 7 projects, got ${count}`)
  await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]})
  for(const [width,height] of [[375,812],[390,844],[768,1024],[1024,768],[1440,900],[1920,1080],[375,568],[390,320]]) {
   await send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false})
@@ -66,7 +67,7 @@ try {
   for(const minutes of [720,0]) for(const perf of ['normal','lite']) {
    await setWorldTime(minutes)
    await evaluate(`document.documentElement.dataset.perf='${perf}'`)
-   for(let project=0;project<6;project++) {
+   for(let project=0;project<count;project++) {
     await evaluate(`${query(next)}.click()`);await delay(50)
     const measured=await evaluate(`(()=>{const card=${query(featured)}, body=card.querySelector('.tidal-card__body'),title=card.querySelector('h3'),action=card.querySelector('.tidal-card__action');const rect=card.getBoundingClientRect(),ar=action.getBoundingClientRect();return {active:card.dataset.projectIndex,overflow:document.documentElement.scrollWidth>innerWidth,bodyOverflow:body.scrollHeight>body.clientHeight+1,titleOverflow:title.scrollHeight>title.clientHeight+1,actionFits:ar.bottom<=rect.bottom+1,featureWidth:rect.width,previewWidth:document.querySelector('.tidal-card[data-position="1"]').getBoundingClientRect().width,controls:[...document.querySelectorAll('.slider-control')].map(e=>({width:e.offsetWidth,height:e.offsetHeight})),iframes:document.querySelectorAll('.tidal-stage iframe').length}})()`)
     assert.equal(measured.overflow,false,`${width}/${minutes}/${perf} horizontal overflow`)
@@ -92,11 +93,11 @@ try {
  let before=await active()
  await evaluate(`${q(next)}.click();${q(next)}.click();${q(previous)}.click()`)
  await settled();assert.equal(await active(),before);await clean();pass('Rapid input resolves current transition and latest queued direction')
-  await click('.tidal-card[data-position="1"]');await until(`Number(${q(featured)}.dataset.projectIndex)===${(before+1)%6}`);await settled();assert.equal(await active(),(before+1)%6)
+  await click('.tidal-card[data-position="1"]');await until(`Number(${q(featured)}.dataset.projectIndex)===${(before+1)%count}`);await settled();assert.equal(await active(),(before+1)%count)
  assert.equal(await evaluate('!!document.querySelector("[role=dialog]")'),false);pass('Preview selects without opening modal')
-  const arrExp=(await active()+1)%6;await pressKeyNav('ArrowRight',`Number(${q(featured)}.dataset.projectIndex)===${arrExp}`);await delay(300);await settled()
+  const arrExp=(await active()+1)%count;await pressKeyNav('ArrowRight',`Number(${q(featured)}.dataset.projectIndex)===${arrExp}`);await delay(300);await settled()
   assert.ok(await evaluate(`!!document.activeElement?.classList?.contains('tidal-card')`));pass('Arrow navigation keeps focus on a carousel card (no focus loss to body)')
- for(let i=0;i<6;i++) {
+ for(let i=0;i<count;i++) {
   await evaluate(`${q(featured)}.focus()`);await key('Enter')
   await until('!!document.querySelector("[role=dialog]")')
   assert.equal(await evaluate('document.body.style.overflow'),'hidden')
@@ -110,12 +111,12 @@ try {
   await key('Escape');await until('!document.querySelector("[role=dialog]")')
   assert.notEqual(await evaluate('document.body.style.overflow'),'hidden')
   assert.ok(await evaluate(`document.activeElement===${q(featured)}`))
-   await key('ArrowRight');await until(`Number(${q(featured)}.dataset.projectIndex)===${(before+1)%6}`);await delay(300);await settled()
+   await key('ArrowRight');await until(`Number(${q(featured)}.dataset.projectIndex)===${(before+1)%count}`);await delay(300);await settled()
   }
-  pass('All six case studies: content, external links, scroll lock, focus trap, Escape, focus return; arrows do not navigate beneath modal')
+  pass(`All ${count} case studies: content, external links, scroll lock, focus trap, Escape, focus return; arrows do not navigate beneath modal`)
  before=await active()
   for(let i=0;i<40;i++){await evaluate(`${q('.tidal-stage')}.dispatchEvent(new WheelEvent('wheel',{deltaX:8,deltaY:0,bubbles:true,cancelable:true}))`);await delay(20)}
-  await until(`Number(${q(featured)}.dataset.projectIndex)===${(before+1)%6}`);await delay(300);await settled();assert.equal(await active(),(before+1)%6);pass('Small trackpad deltas accumulate; one continuous gesture advances once')
+  await until(`Number(${q(featured)}.dataset.projectIndex)===${(before+1)%count}`);await delay(300);await settled();assert.equal(await active(),(before+1)%count);pass('Small trackpad deltas accumulate; one continuous gesture advances once')
  assert.equal(await evaluate(`(()=>{const e=new WheelEvent('wheel',{deltaY:100,bubbles:true,cancelable:true});${q(featured)}.dispatchEvent(e);return e.defaultPrevented})()`),false)
  pass('Vertical wheel over featured content remains page scrolling')
  for(const offset of [35,250]) {
@@ -124,10 +125,10 @@ try {
   await settled();await clean()
   await send('Emulation.setDeviceMetricsOverride',{width:1440,height:900,deviceScaleFactor:1,mobile:false})
  }
-  const pre125=await active();await evaluate(`${q(next)}.click()`);await until(`Number(${q(featured)}.dataset.projectIndex)===${(pre125+1)%6}`);await delay(300)
+  const pre125=await active();await evaluate(`${q(next)}.click()`);await until(`Number(${q(featured)}.dataset.projectIndex)===${(pre125+1)%count}`);await delay(300)
   await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]})
   await settled();await clean()
-  before=await active();await evaluate(`${q(next)}.click()`);await until(`Number(${q(featured)}.dataset.projectIndex)===${(before+1)%6}`);await delay(200);assert.equal(await active(),(before+1)%6);await clean()
+  before=await active();await evaluate(`${q(next)}.click()`);await until(`Number(${q(featured)}.dataset.projectIndex)===${(before+1)%count}`);await delay(200);assert.equal(await active(),(before+1)%count);await clean()
  pass('Resize interruptions during exit and movement, and reduced-motion changes settle cleanly')
  await send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'no-preference'}]})
  await send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:2,mobile:true})
@@ -135,7 +136,7 @@ try {
  await evaluate(`${q('.tidal-stage')}.scrollIntoView({block:'start',behavior:'instant'})`);await delay(350)
  const touch=async(points)=>{for(let i=0;i<points.length;i++){await send('Input.dispatchTouchEvent',{type:i?'touchMove':'touchStart',touchPoints:[{x:points[i][0],y:points[i][1]}]});await delay(25)}await send('Input.dispatchTouchEvent',{type:'touchEnd',touchPoints:[]})}
   before=await active();await touch([[310,280],[280,282],[220,283],[160,285],[80,285]])
-  await until(`Number(${q(featured)}.dataset.projectIndex)===${(before+1)%6}`);await settled();assert.equal(await active(),(before+1)%6);assert.equal(await evaluate('!!document.querySelector("[role=dialog]")'),false)
+  await until(`Number(${q(featured)}.dataset.projectIndex)===${(before+1)%count}`);await settled();assert.equal(await active(),(before+1)%count);assert.equal(await evaluate('!!document.querySelector("[role=dialog]")'),false)
  pass('Real CDP touch swipe selects next without opening modal')
  const scroll=await evaluate('scrollY');before=await active();await touch([[190,450],[190,410],[192,330],[191,260],[190,200]])
  await delay(450);assert.ok(await evaluate('scrollY')>scroll+40);assert.equal(await active(),before)
@@ -161,18 +162,18 @@ const quiesce=async()=>{let prev='';for(let i=0;i<20;i++){const t=await evaluate
    assert.equal(await cursor(),'grabbing')
    assert.ok(await evaluate(`new DOMMatrix(getComputedStyle(${q(featured)}).transform).m41<${restM41}-50`),'featured card follows pointer leftward')
    await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,x:p.x-320,y:p.y})
-   await quiesce();await settled();assert.equal(await active(),(before+1)%6)
+   await quiesce();await settled();assert.equal(await active(),(before+1)%count)
   assert.equal(await evaluate('!!document.querySelector("[role=dialog]")'),false)
   assert.equal(await evaluate(`!!${q('.tidal-stage')}.dataset.dragging`),false)
   assert.equal(await cursor(),'pointer');await clean();pass('Drag follows pointer with grabbing cursor and navigates on release without modal')
   const geom=()=>evaluate(`(()=>{const out={};[...document.querySelectorAll('.tidal-card')].filter(e=>!e.hidden).forEach(c=>{const r=c.getBoundingClientRect();const w=c.querySelector('.tidal-card__body');out[c.dataset.projectIndex]={x:Math.round(r.x),w:Math.round(r.width),o:getComputedStyle(c).opacity,wrap:w?w.offsetWidth:-1}});return out})()`)
   const sampleMorph=async(btn,dir,offs)=>{
-    const b=await active(),out=b,inIdx=(b+dir+6)%6,exit=(b-dir+6)%6
+    const b=await active(),out=b,inIdx=(b+dir+count)%count,exit=(b-dir+count)%count
     await evaluate(`${q(btn)}.click()`)
     let last=0;const frames=[]
     for(const t of offs){await delay(t-last);last=t;frames.push(await geom())}
-    await until(`Number(${q(featured)}.dataset.projectIndex)===${(b+dir+6)%6}`);await quiesce();await settled()
-    assert.equal(await active(),(b+dir+6)%6)
+    await until(`Number(${q(featured)}.dataset.projectIndex)===${(b+dir+count)%count}`);await quiesce();await settled()
+    assert.equal(await active(),(b+dir+count)%count)
     const xs=frames.map(f=>f[out].x),ws=frames.map(f=>f[out].w),wr=frames.map(f=>f[out].wrap)
     const ix=frames.map(f=>f[inIdx].x),iw=frames.map(f=>f[inIdx].w),iwr=frames.map(f=>f[inIdx].wrap)
     const mono=(a,up)=>a.every((v,i)=>i===0||(up?v>=a[i-1]-2:v<=a[i-1]+2))
@@ -195,6 +196,6 @@ const quiesce=async()=>{let prev='';for(let i=0;i<20;i++){const t=await evaluate
   const mid=await geom()
   assert.ok(mid[before].wrap>0,'drag partially retracts outgoing panel')
    await send('Input.dispatchMouseEvent',{type:'mouseReleased',button:'left',clickCount:1,x:hold.x-160,y:hold.y})
-   await until(`Number(${q(featured)}.dataset.projectIndex)===${(before+1)%6}`);await quiesce();await settled();assert.equal(await active(),(before+1)%6);await clean();pass('Drag-hold previews partial morph and continues on release')
+   await until(`Number(${q(featured)}.dataset.projectIndex)===${(before+1)%count}`);await quiesce();await settled();assert.equal(await active(),(before+1)%count);await clean();pass('Drag-hold previews partial morph and continues on release')
  console.log(JSON.stringify({...result,errors},null,2))
 }finally{await send('Emulation.setTouchEmulationEnabled',{enabled:false});await close()}
