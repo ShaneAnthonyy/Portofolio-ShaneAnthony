@@ -32,13 +32,13 @@ const ZONES = [
     id: 'tools',
     label: 'Tools & Frameworks',
     desc: 'Daily workflow',
-    skills: ['Visual Studio Code', 'Figma', 'Git', 'GitHub', 'Vite', 'Laravel', 'phpMyAdmin', 'Vercel'],
+    skills: ['Visual Studio Code', 'Figma', 'Git', 'GitHub', 'Vite', 'Laravel', 'phpMyAdmin', 'Vercel', 'Cloudflare'],
   },
   {
     id: 'ai',
     label: 'Artificial Intelligence',
     desc: 'Applied intelligence',
-    skills: ['Machine Learning', 'Natural Language Processing', 'Computer Vision', 'OpenCV', 'CRF', 'UMAP', 'K-Means'],
+    skills: ['Machine Learning', 'Deep Learning', 'PyTorch', 'Scikit-learn', 'Natural Language Processing', 'Computer Vision', 'OpenCV', 'CRF', 'UMAP', 'K-Means'],
   },
   {
     id: 'professional',

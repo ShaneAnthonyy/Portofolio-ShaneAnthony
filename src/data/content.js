@@ -15,7 +15,7 @@ export const profile = {
 
 export const stats = [
   { label: 'Projects', value: '7' },
-  { label: 'Skills', value: '30' },
+  { label: 'Skills', value: '34' },
   { label: 'GPA / 4.00', value: '3.48' },
 ]
 
@@ -76,12 +76,16 @@ export const skillGroups = [
       { name: 'Vite', tier: 'amateur' },
       { name: 'phpMyAdmin', tier: 'amateur' },
       { name: 'Vercel', tier: 'amateur' },
+      { name: 'Cloudflare', tier: 'amateur' },
     ],
   },
   {
     label: 'Artificial Intelligence',
     items: [
       { name: 'Machine Learning', tier: 'amateur' },
+      { name: 'Deep Learning', tier: 'amateur' },
+      { name: 'PyTorch', tier: 'amateur' },
+      { name: 'Scikit-learn', tier: 'amateur' },
       { name: 'Natural Language Processing', tier: 'amateur' },
       { name: 'Computer Vision', tier: 'amateur' },
       { name: 'OpenCV', tier: 'amateur' },
